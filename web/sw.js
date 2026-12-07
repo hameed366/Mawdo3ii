@@ -1,5 +1,5 @@
 // Offline cache for رياضيات موضوعي — bump VERSION when files change.
-const VERSION = 'mawdoei-v2';
+const VERSION = 'mawdoei-v3';
 const FILES = [
  "./",
  "fonts/alyamama-arabic-400.woff2",
