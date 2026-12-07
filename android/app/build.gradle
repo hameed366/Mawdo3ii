@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The app itself lives in ../web — copy it into the app's assets on every build.
+def webDir = file("$rootDir/../web")
+def assetsDir = file("$projectDir/src/main/assets")
+tasks.register('copyWeb', Copy) {
+    from webDir
+    into assetsDir
+    exclude 'sw.js'
+}
+preBuild.dependsOn 'copyWeb'
+
+def ks = System.getenv('KEYSTORE_FILE')
+
+android {
+    namespace 'com.hameed.mawdoei'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.hameed.mawdoei'
+        minSdk 24
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('VERSION_CODE') ?: '1')
+        versionName System.getenv('VERSION_NAME') ?: '1.0'
+    }
+
+    signingConfigs {
+        release {
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ks ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

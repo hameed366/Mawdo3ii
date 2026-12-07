@@ -1,0 +1,133 @@
+# Builds the Android APK and the iOS IPA, then publishes both in one release.
+# (File name kept so release numbers keep counting up.)
+name: Apps (Android + iOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'android/**'
+      - 'ios/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The ubuntu runner already ships the Android SDK (ANDROID_HOME).
+      - name: Show Android SDK
+        run: echo "ANDROID_HOME=$ANDROID_HOME" && ls "$ANDROID_HOME/platforms" | tail -3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # The release key is committed encrypted (android/release.jks.enc).
+      # Only one secret is needed: ANDROID_KEYSTORE_PASSWORD.
+      - name: Prepare signing key
+        env:
+          RAW_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          # Tolerate spaces, line breaks or invisible marks added when pasting on a phone.
+          PW=$(printf '%s' "$RAW_PW" | python3 -c "import sys,re;print(re.sub(r'[^A-Za-z0-9-]','',sys.stdin.read().replace('‐','-').replace('‑','-').replace('–','-').replace('−','-')).lower(),end='')")
+          if [ -n "$PW" ] && [ -f android/release.jks.enc ]; then
+            echo "::add-mask::$PW"
+            export PW
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                 -in android/release.jks.enc -out "$RUNNER_TEMP/release.jks" -pass env:PW 2>/dev/null; then
+              echo "::error::The ANDROID_KEYSTORE_PASSWORD secret does not match the key. Re-enter it (format xxxx-xxxx-xxxx-xxxx)."
+              exit 1
+            fi
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$PW" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$PW" >> "$GITHUB_ENV"
+            echo "Signing with the permanent release key."
+          else
+            echo "::warning::ANDROID_KEYSTORE_PASSWORD secret not set — building with a temporary debug key."
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          KEY_ALIAS: mno
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk mawdoei.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mawdoei-apk
+          path: mawdoei.apk
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build app (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild -project Mawdoei.xcodeproj -scheme Mawdoei \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION=1.0.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -40
+          test -d build/Build/Products/Release-iphoneos/Mawdoei.app
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/Mawdoei.app Payload/
+          ls Payload/Mawdoei.app/web
+          zip -qry mawdoei.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mawdoei-ipa
+          path: mawdoei.ipa
+
+  release:
+    needs: [android, ios]
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: رياضيات موضوعي 1.0.${{ github.run_number }}
+          body: |
+            **أندرويد:** حمّل mawdoei.apk وثبّته (اسمح بالتثبيت من مصادر غير معروفة إذا طُلب).
+            **iPhone / iPad:** الملف mawdoei.ipa غير موقّع؛ ثبّته بأداة مثل Sideloadly أو AltStore باستخدام حساب Apple.
+          files: |
+            mawdoei.apk
+            mawdoei.ipa
+          fail_on_unmatched_files: false
+          make_latest: true
